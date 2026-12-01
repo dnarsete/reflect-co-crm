@@ -996,6 +996,9 @@ const accounts = {
          isNew looks false. Without this, every auto-saved new account
          ended up in the CRM but never on Shopify. */
       createdByAutoSave: false,
+      /* Field values as loaded, for "Undo changes" (existing accounts only). */
+      snapshot: accounts._currentAccountId ? accounts._gatherFormPayload() : null,
+      lastRow: null, dirtySinceSync: false,
       modal, handler: onFieldChange
     };
     modal.addEventListener('focusout', onFieldChange, true);
@@ -1004,6 +1007,17 @@ const accounts = {
   _unbindAutoSave(){
     const st = accounts._autoSaveState;
     if(!st) return;
+    /* Edits that auto-save wrote to a Shopify-linked account, with no
+       explicit Save afterwards, are pushed now so Shopify doesn't drift
+       from the CRM. Fire-and-forget; never for test-mode reps. */
+    try {
+      const row = st.lastRow;
+      const inTest = !!(cache.me && cache.me.test_mode && cache.me.role !== 'admin');
+      if(st.dirtySinceSync && row && row.id && row.shopify_customer_id && shopify.mode() === 'live' && !inTest){
+        shopify.call('update_account', { account_id: row.id })
+          .catch(e => console.warn('[auto-save] Shopify sync on close failed:', e?.message || e));
+      }
+    } catch(_){}
     try { st.modal.removeEventListener('focusout', st.handler, true); } catch(_){}
     try { st.modal.removeEventListener('change',   st.handler, true); } catch(_){}
     clearTimeout(st.timer);
@@ -1029,6 +1043,16 @@ const accounts = {
     st.busy = true;
     accounts._setSaveStatus('Saving…', 'pending');
     try {
+      /* A NEW account is never created in the background while it looks
+         like an existing one — otherwise the copy already exists by the
+         time the Save button shows the duplicate warning. */
+      if(!id){
+        const dupes = await accounts._findDuplicateCandidates(null);
+        if(dupes && dupes.length){
+          accounts._setSaveStatus('Looks like an existing account — not auto-saved. Click Save to review.', 'err');
+          return;
+        }
+      }
       const payload = accounts._gatherFormPayload();
       let q;
       if(id){
@@ -1071,6 +1095,7 @@ const accounts = {
           header.textContent = `Account · ${q.data.account_number}`;
         }
       }
+      st.lastRow = q.data; st.dirtySinceSync = true; /* see _unbindAutoSave */
       accounts._setSaveStatus(`Saved · ${new Date().toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'})}`, 'ok');
     } catch (e) {
       console.error('[auto-save]', e);
@@ -1078,6 +1103,26 @@ const accounts = {
     } finally {
       st.busy = false;
     }
+  },
+  /* Put the account back the way it was when this window was opened.
+     Auto-save writes every field edit straight away, so without this a
+     mistaken edit could not be backed out. Field values only — notes,
+     contacts and reminders added meanwhile are separate records. */
+  async undoChanges(){
+    const st = accounts._autoSaveState;
+    const id = accounts._currentAccountId;
+    if(!st || !st.snapshot || !id){ ui.toast('Nothing to undo.'); return; }
+    if(st.busy){ ui.toast('Still saving — try again in a moment.'); return; }
+    if(!confirm('Undo every change made to this account since you opened it?\n\nNotes, contacts and reminders you added are not affected.')) return;
+    clearTimeout(st.timer);
+    const r = await sb.from('accounts').update(st.snapshot).eq('id', id).select('id');
+    if(r.error){ ui.err(r.error); return; }
+    if(!r.data || !r.data.length){ ui.toast('Undo did not go through.'); return; }
+    st.dirtySinceSync = false; /* Shopify never received the undone edits */
+    ui.closeModal();
+    ui.toast('Changes undone.');
+    accounts.render();
+    accounts.open(id);
   },
   _gatherFormPayload(){
     const get = i => (document.getElementById(i)?.value || '').trim();
@@ -1372,6 +1417,7 @@ const accounts = {
         <button class="icon-btn primary" onclick="accounts.save('${acc.id||''}', ${isNew})">Save</button>
         ${!isNew?`<button class="icon-btn danger" onclick="accounts.remove('${acc.id}')">Delete</button>`:''}
         <button class="icon-btn ghost" onclick="ui.closeModal()">Close</button>
+        ${!isNew?`<button class="icon-btn ghost" onclick="accounts.undoChanges()" title="Put this account back the way it was when you opened it">↩ Undo changes</button>`:''}
         <span id="acc-save-status" style="font-size:12px;margin-left:4px"></span>
       </div>
     `);
@@ -1547,12 +1593,15 @@ const accounts = {
      This is INTENTIONALLY aggressive — a few false positives is
      better than silently creating a duplicate like ACC-0107 next to
      ACC-0203 and losing an invoice because of it. */
-  async _findDuplicateCandidates(currentId){
+  async _findDuplicateCandidates(currentId, vals){
     const g = id => (document.getElementById(id)?.value || '').trim();
-    const name = g('f-bn');
-    const email = g('f-em').toLowerCase();
-    const city = g('f-b-city').toLowerCase();
-    const street = g('f-b-street').toLowerCase();
+    /* `vals` lets callers without the account form on screen (prospect
+       conversion) run the same check; by default the form is read. */
+    const v = vals || { name: g('f-bn'), email: g('f-em'), city: g('f-b-city'), street: g('f-b-street') };
+    const name = String(v.name || '').trim();
+    const email = String(v.email || '').trim().toLowerCase();
+    const city = String(v.city || '').trim().toLowerCase();
+    const street = String(v.street || '').trim().toLowerCase();
     const normName = (s) => String(s || '')
       .toLowerCase().trim()
       .replace(/\s+/g, ' ')
@@ -1603,6 +1652,27 @@ const accounts = {
     return matches;
   },
 
+  /* The duplicate dialog sits on the secondary modal layer, on top of the
+     account form. (It used to replace the form, so "Back to form" lost the
+     rep's typing and "Save anyway" had no form left to save.) */
+  /* "Open this account instead": close the dialog and the form, remove the
+     unfinished copy auto-save may have created in this session, then open
+     the existing account. */
+  async _openExistingInstead(existingId){
+    const st = accounts._autoSaveState;
+    const draftId = (st && st.createdByAutoSave) ? accounts._currentAccountId : null;
+    if(st) st.dirtySinceSync = false;
+    ui.closeModal2();
+    ui.closeModal();
+    if(draftId && draftId !== existingId){
+      const r = await sb.from('accounts').delete().eq('id', draftId).select('id');
+      if(r.error || !r.data || !r.data.length){
+        ui.toast('The unfinished copy could not be removed automatically — ask an admin to delete it.');
+      }
+      accounts.render();
+    }
+    accounts.open(existingId);
+  },
   _showDupeConfirm(matches, currentId, isNew){
     const rows = matches.map(m => {
       const addr = [m.business_street, m.business_city, m.business_state].filter(Boolean).join(', ');
@@ -1612,16 +1682,16 @@ const accounts = {
           <div class="muted" style="font-size:12px">${esc(addr)}${m.email ? ' · ' + esc(m.email) : ' · <i>no email on file</i>'}</div>
           <div style="margin-top:4px">${m.reasons.map(r => `<span class="badge warn">${esc(r)}</span>`).join(' ')}</div>
         </div>
-        <button type="button" class="icon-btn" onclick="ui.closeModal(); accounts.open('${m.id}')">Open this account instead</button>
+        <button type="button" class="icon-btn" onclick="accounts._openExistingInstead('${m.id}')">Open this account instead</button>
       </div>`;
     }).join('');
-    ui.modal(`
+    ui.modal2(`
       <h3>⚠ Possible duplicate${matches.length===1?'':'s'}</h3>
       <p class="muted" style="font-size:13px">Before ${isNew?'creating this new account':'saving these changes'}, double-check — one or more existing accounts look like the same business. Picking an existing one is almost always safer than making a new row.</p>
       ${rows}
       <div class="row" style="gap:8px;margin-top:14px;justify-content:flex-end">
-        <button class="icon-btn ghost" onclick="ui.closeModal()">Back to form</button>
-        <button class="icon-btn danger" onclick="ui.closeModal(); accounts.save('${currentId||''}', ${isNew}, true)">Save anyway (not a duplicate)</button>
+        <button class="icon-btn ghost" onclick="ui.closeModal2()">Back to form</button>
+        <button class="icon-btn danger" onclick="ui.closeModal2(); accounts.save('${currentId||''}', ${isNew}, true)">Save anyway (not a duplicate)</button>
       </div>
     `);
   },
@@ -2039,6 +2109,7 @@ const accounts = {
       try { await shopify.call('update_account', { account_id: q.data.id }); }
       catch(e){ console.warn('shopify update_account failed:', e); }
     }
+    if(accounts._autoSaveState) accounts._autoSaveState.dirtySinceSync = false; /* Save just synced Shopify */
     ui.closeModal(); ui.toast(pushNewAccountToShopify?'Account created':'Saved'); accounts.render(); dashboard.render();
   },
   async remove(id){
@@ -6222,6 +6293,12 @@ const prospects = {
     if(pr.error){ ui.err(pr.error); return null; }
     const p = pr.data;
     if(p.status === 'converted'){ ui.toast('Already converted to ' + (p.converted_account_id || 'an account')); return null; }
+    /* Same duplicate check the account form uses, before anything is created. */
+    const dupes = await accounts._findDuplicateCandidates(null, { name: p.name, email: p.email, city: p.city });
+    if(dupes && dupes.length){
+      const list = dupes.slice(0, 5).map(d => `  • ${d.account_number || ''} — ${d.business_name || ''}${d.business_city ? ' (' + d.business_city + ')' : ''}`).join('\n');
+      if(!confirm(`"${p.name}" looks like an account that already exists:\n\n${list}\n\nOK — convert anyway and create a second account\nCancel — stop, and link to the existing account instead`)) return null;
+    }
     if(!confirm(`Convert "${p.name}" to a real account?\n\nThis creates an account with the prospect's info, then links them so reports can measure time-to-close.`)) return null;
     const userId = (await sb.auth.getUser()).data.user.id;
     /* Create the account from prospect fields */
@@ -6231,6 +6308,9 @@ const prospects = {
       email: p.email || null,
       cell: p.phone || null,
       business_address: p.city ? [p.city, p.state].filter(Boolean).join(', ') : null,
+      /* Structured city/state too — orders are blocked until these exist. */
+      business_city: p.city || null,
+      business_state: /^[A-Za-z]{2}$/.test(String(p.state || '').trim()) ? String(p.state).trim().toUpperCase() : null,
       type: p.account_type || 'Other',
       rep_id: p.rep_id || auth.repId(),
       created_by: userId
@@ -6248,6 +6328,14 @@ const prospects = {
       try { await sb.from('accounts').delete().eq('id', ar.data.id); } catch(_){}
       ui.err(upd.error || { message: 'Prospect update blocked by RLS. The just-created account has been rolled back — try again or contact your admin.' });
       return null;
+    }
+    /* Mirror the new account to Shopify the same way a manually created
+       account is, so its first order doesn't fail on a missing customer.
+       Never for test-mode reps. Failure is logged, not fatal. */
+    const inTestMode = !!(cache.me && cache.me.test_mode && cache.me.role !== 'admin');
+    if(shopify.mode() === 'live' && !inTestMode){
+      try { await shopify.call('push_account', { account_id: ar.data.id }); }
+      catch(e){ console.warn('shopify push_account failed after prospect conversion:', e); }
     }
     ui.toast(`Converted to ${ar.data.account_number}`);
     return ar.data;
