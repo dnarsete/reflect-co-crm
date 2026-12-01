@@ -12,6 +12,10 @@ const sb = createClient(
 
 /* ---------- small utils ---------- */
 const fmt$ = n => '$' + (Number(n||0)).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
+/* Money is kept in whole cents: round to the nearest cent, a half cent
+   rounding up ($8.805 -> $8.81). Used for order subtotal, discount, tax,
+   total, and per-order commission. */
+const round2 = n => Math.round((Number(n || 0) + Number.EPSILON) * 100) / 100;
 /* Dates are in the business timezone (see tz below), not UTC. */
 const todayISO = () => tz.today();
 const startOfMonth = () => tz.today().slice(0,8) + '01';
@@ -639,8 +643,7 @@ const dashboard = {
     });
     const rev = (mtdOrders||[]).reduce((s,o)=>s+Number(o.total||0),0);
     const comm = (mtdOrders||[]).reduce((s,o)=>{
-      const repPct = profiles.commissionFor(o.rep_id)/100;
-      return s + (Number(o.total||0) - Number(o.shipping||0) - Number(o.tax||0)) * repPct;
+      return s + reports._comm(o);
     }, 0);
     document.getElementById('kpi-accounts').textContent = accCount;
     document.getElementById('kpi-orders').textContent   = mtdOrders.length;
@@ -3719,7 +3722,7 @@ const orders = {
   recompute(){
     const d = orders._draft; if(!d) return;
     const items = d.items || [];
-    const sub = items.reduce((s,i)=>s+i.qty*i.price,0);
+    const sub = round2(items.reduce((s,i)=>s+i.qty*i.price,0));
     /* Re-validate the applied promo (not on finalized orders, which are
        read-only history). */
     if(d.promo_code && d.status !== 'finalized'){
@@ -3744,11 +3747,12 @@ const orders = {
       ship = 0;
     }
     let disc = 0;
-    if(p?.kind==='percent') disc = sub * (Number(p.value)/100);
+    if(p?.kind==='percent') disc = round2(sub * (Number(p.value)/100));
     if(p?.kind==='shipping') ship = 0;
-    const taxable = Math.max(0, sub - disc);
-    const tax = taxable * (orders._taxRate||0);
-    const total = taxable + ship + tax;
+    ship = round2(ship);
+    const taxable = round2(Math.max(0, sub - disc));
+    const tax = round2(taxable * (orders._taxRate||0));
+    const total = round2(taxable + ship + tax);
     d.discount = disc; d.shipping = ship; d.tax = tax;
     d.tax_label = orders._taxLabel; d.total = total;
     document.getElementById('o-sub').textContent = fmt$(sub);
@@ -4037,6 +4041,15 @@ const orders = {
        unconditionally made the field meaningless — no signature backing on
        disputes. */
     d.payment.authorized = !!(d.payment?.signature) || auth.isAdmin();
+    /* Lock in the rep's commission rate as of now, so a later rate change
+       applies to future orders only (see reports._commPct). Stamped only
+       when the rate is actually known to this session. */
+    {
+      const full = (cache.repsFull || []).find(r => r.rep_id === d.rep_id);
+      const pct = (full && typeof full.commission === 'number') ? full.commission
+        : ((cache.me && cache.me.rep_id === d.rep_id && typeof cache.me.commission === 'number') ? cache.me.commission : null);
+      if(pct !== null) d.payment.commission_pct = pct;
+    }
     const payload = orders.buildPayload(d);
     if(inTestMode) payload.is_test = true;
     let q;
@@ -4960,6 +4973,24 @@ const reports = {
     return 'pending';
   },
 
+  /* Commission rate for an order. An order finalized after this change
+     carries the rep's rate AT THAT TIME (payment.commission_pct, stamped
+     in orders._finalizeInner), so changing a rep's rate later only affects
+     new orders. Older orders have no stamp and fall back to the rep's
+     current rate. */
+  _commPct(o){
+    if(!o) return 0;
+    const raw = (o.commission_pct !== undefined && o.commission_pct !== null) ? o.commission_pct
+      : (o.payment && o.payment.commission_pct !== undefined && o.payment.commission_pct !== null ? o.payment.commission_pct : null);
+    const stamped = raw === null ? NaN : Number(raw);
+    return isFinite(stamped) ? stamped : profiles.commissionFor(o.rep_id);
+  },
+  /* Commission on one order, in whole cents: product revenue (total minus
+     shipping and tax) × the order's rate. */
+  _comm(o){
+    const base = Number(o.total || 0) - Number(o.shipping || 0) - Number(o.tax || 0);
+    return round2(base * reports._commPct(o) / 100);
+  },
   async filter(){
     const from = document.getElementById('rep-from').value;
     const to   = document.getElementById('rep-to').value;
@@ -5007,8 +5038,7 @@ const reports = {
     const list = await reports.filter();
     const rev = list.reduce((s,o)=>s+Number(o.total||0),0);
     const comm = list.reduce((s,o)=>{
-      const repPct = profiles.commissionFor(o.rep_id)/100;
-      return s + (Number(o.total||0) - Number(o.shipping||0) - Number(o.tax||0)) * repPct;
+      return s + reports._comm(o);
     }, 0);
     document.getElementById('rep-k-orders').textContent = list.length;
     document.getElementById('rep-k-rev').textContent = fmt$(rev);
@@ -5062,8 +5092,7 @@ const reports = {
         byRep[k].orders++;
         byRep[k].units += (o.items||[]).reduce((s,i)=>s+i.qty,0);
         byRep[k].rev += Number(o.total||0);
-        const repPct = profiles.commissionFor(o.rep_id)/100;
-        byRep[k].comm += (Number(o.total||0) - Number(o.shipping||0) - Number(o.tax||0)) * repPct;
+        byRep[k].comm += reports._comm(o);
       });
       const byRepRows = Object.entries(byRep)
         .sort((a,b)=>b[1].rev - a[1].rev)
@@ -5119,10 +5148,9 @@ const reports = {
       const k = o.rep_id || '(unassigned)';
       repStats[k] = repStats[k] || { rep_id:k, revenue:0, orders:0, comm:0 };
       const sub = (o.items||[]).reduce((s,i)=>s+i.qty*i.price,0);
-      const repPct = profiles.commissionFor(k)/100;
       repStats[k].revenue += Number(o.total||0);
       repStats[k].orders++;
-      repStats[k].comm += (Number(o.total||0) - Number(o.shipping||0) - Number(o.tax||0)) * repPct;
+      repStats[k].comm += reports._comm(o);
     });
 
     /* Leads + conversions in same range for close-rate ranking */
@@ -5309,7 +5337,7 @@ const reports = {
     const yAcct = document.getElementById('rep-acct').value.trim().toUpperCase();
     const yType = document.getElementById('rep-type').value;
     const yPay = document.getElementById('rep-pay-status')?.value || 'paid';
-    let q = sb.from('orders').select('rep_id, total, shipping, tax, shopify_status, account:accounts(account_number,type)').eq('status','finalized').not('is_test','is',true)
+    let q = sb.from('orders').select('rep_id, total, shipping, tax, shopify_status, commission_pct:payment->commission_pct, account:accounts(account_number,type)').eq('status','finalized').not('is_test','is',true)
       .gte('placed_at', tz.startOfDayUTC(pfIso)).lte('placed_at', tz.endOfDayUTC(ptIso));
     if(repId) q = q.eq('rep_id', repId);
     const r = await q;
@@ -5326,15 +5354,13 @@ const reports = {
     const priorRev = priorRows.reduce((s,o)=>s+Number(o.total||0),0);
     const priorOrders = priorRows.length;
     const priorComm = priorRows.reduce((s,o)=>{
-      const repPct = profiles.commissionFor(o.rep_id)/100;
-      return s + (Number(o.total||0) - Number(o.shipping||0) - Number(o.tax||0)) * repPct;
+      return s + reports._comm(o);
     }, 0);
 
     const curRev = currentList.reduce((s,o)=>s+Number(o.total||0),0);
     const curOrders = currentList.length;
     const curComm = currentList.reduce((s,o)=>{
-      const repPct = profiles.commissionFor(o.rep_id)/100;
-      return s + (Number(o.total||0) - Number(o.shipping||0) - Number(o.tax||0)) * repPct;
+      return s + reports._comm(o);
     }, 0);
 
     const pct = (now, then) => {
@@ -5464,12 +5490,11 @@ const reports = {
     ];
     list.forEach(o=>{
       const sub = (o.items||[]).reduce((s,i)=>s+i.qty*i.price,0);
-      const repPct = profiles.commissionFor(o.rep_id)/100;
       const payStatus = reports._paymentStatus(o);
       /* Commission ONLY on paid orders — pending/void get $0.
          Matches on-screen behavior so the CSV reconciles cleanly. */
       const comm = payStatus === 'paid'
-        ? (Number(o.total)-Number(o.shipping)-Number(o.tax))*repPct
+        ? reports._comm(o)
         : 0;
       rows.push([
         tz.dateOf(o.placed_at), o.order_number||'',
