@@ -7635,7 +7635,13 @@ const adminPanel = {
       cache.accountTypeList().map(t=>`<span class="badge info" style="padding:6px 10px">${esc(t)} <a href="#" onclick="adminPanel.removeType('${esc(t)}');return false" style="margin-left:6px;color:#fecaca">✕</a></span>`).join('');
     /* settings */
     document.getElementById('set-ship').value = ref.shipDefault();
-    document.getElementById('set-tax').value  = ref.taxRateDefault();
+    /* Shown and entered as a percentage; see _parseTaxPct. The field and
+       its label are adjusted here so index.html needs no change. */
+    const taxEl = document.getElementById('set-tax');
+    taxEl.type = 'text'; taxEl.inputMode = 'decimal'; taxEl.placeholder = 'e.g. 8.81';
+    const taxLbl = taxEl.parentElement ? taxEl.parentElement.querySelector('label') : null;
+    if(taxLbl) taxLbl.textContent = 'Default tax rate (%)';
+    taxEl.value = adminPanel._taxPctText(ref.taxRateDefault());
     document.getElementById('set-taxlbl').value = ref.taxLabelDefault();
     document.getElementById('set-disc').value = ref.highDiscPct();
     document.getElementById('set-reorder').value = ref.reorderDays();
@@ -8111,10 +8117,31 @@ const adminPanel = {
     await ref.loadAll();
     adminPanel.render();
   },
+  /* Default tax rate: shown and typed as a PERCENTAGE ("8.81" or "8.81%"),
+     stored as the multiplier the order math uses (0.0881). So typing 10%
+     stores 0.10, and tax = taxable amount × 0.10. */
+  _taxPctText(rate){
+    const n = Number(rate) * 100;
+    return isFinite(n) ? String(Number(n.toFixed(4))) : '';
+  },
+  _parseTaxPct(raw){
+    const s = String(raw ?? '').replace(/%/g, '').trim();
+    if(s === '') return { error: 'Enter the default tax rate as a percentage — for example 8.81 for 8.81%. Enter 0 for no tax.' };
+    const pct = Number(s);
+    if(!isFinite(pct) || pct < 0) return { error: `"${raw}" isn't a valid tax rate. Enter a percentage such as 8.81.` };
+    if(pct > 30) return { error: `${pct}% is too high to be a sales tax rate. Enter the percentage — for example 8.81 for 8.81%.` };
+    return { pct: Number(pct.toFixed(4)), rate: Number((pct / 100).toFixed(6)) };
+  },
   async saveSettings(){
+    /* Tax is typed as a percentage and stored as the multiplier. */
+    const taxParsed = adminPanel._parseTaxPct(document.getElementById('set-tax').value);
+    if(taxParsed.error){ alert(taxParsed.error); return; }
+    if(Math.abs(taxParsed.rate - ref.taxRateDefault()) > 1e-9){
+      if(!confirm(`Set the default tax rate to ${taxParsed.pct}%?\n\nA $100.00 taxable order will be charged $${(100 * taxParsed.rate).toFixed(2)} in tax.`)) return;
+    }
     const upserts = [
       { key:'shipping_default', value: Number(document.getElementById('set-ship').value||0) },
-      { key:'tax_rate_default', value: Number(document.getElementById('set-tax').value||0) },
+      { key:'tax_rate_default', value: taxParsed.rate },
       { key:'tax_label_default', value: document.getElementById('set-taxlbl').value },
       { key:'high_discount_alert_pct', value: Number(document.getElementById('set-disc').value||0) },
       { key:'reorder_due_days', value: Number(document.getElementById('set-reorder').value||0) },
