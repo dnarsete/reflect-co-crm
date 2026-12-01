@@ -12,10 +12,12 @@ const sb = createClient(
 
 /* ---------- small utils ---------- */
 const fmt$ = n => '$' + (Number(n||0)).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
-/* Money is kept in whole cents: round to the nearest cent, a half cent
-   rounding up ($8.805 -> $8.81). Used for order subtotal, discount, tax,
-   total, and per-order commission. */
-const round2 = n => Math.round((Number(n || 0) + Number.EPSILON) * 100) / 100;
+/* Money is kept in whole cents and ALWAYS rounds UP to the next cent
+   ($8.801 -> $8.81). An amount already in whole cents is left alone: the
+   value is first cleaned of floating-point noise (0.1 + 0.2 comes out as
+   0.30000000000000004) so that noise alone never adds a cent. Used for
+   order subtotal, discount, tax, total, and per-order commission. */
+const round2 = n => Math.ceil(Math.round(Number(n || 0) * 100 * 1e4) / 1e4) / 100;
 /* Dates are in the business timezone (see tz below), not UTC. */
 const todayISO = () => tz.today();
 const startOfMonth = () => tz.today().slice(0,8) + '01';
