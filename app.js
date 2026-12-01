@@ -311,6 +311,11 @@ const auth = {
     document.getElementById('auth-signin-btn').classList.remove('hide');
     document.getElementById('auth-signup-btn').textContent = 'Create account';
   },
+  /* Sign out and leave a one-line reason for the sign-in screen (shown by boot()). */
+  async logoutWithNotice(msg){
+    try { sessionStorage.setItem('reflectco.signout_notice', String(msg || '')); } catch(_){}
+    return auth.logout();
+  },
   async logout(){
     absoluteTimeout.clear();
     await sb.auth.signOut();
@@ -3058,14 +3063,19 @@ const accounts = {
        which are the same on both. Only mergableFields are considered so
        we never touch id/account_number/created_at/rep_id etc. */
     const isEmpty = v => v === null || v === undefined || v === '' || v === false;
+    /* Yes/no settings: an explicit "no" on the kept account is a real
+       answer (opted OUT, taxable) — not a blank to be filled from the
+       duplicate. Only a missing value counts as empty for these. */
+    const boolFields = new Set(['opt_in', 'tax_exempt', 'billing_same_as_business']);
+    const emptyFor = (f, v) => boolFields.has(f) ? (v === null || v === undefined) : isEmpty(v);
     const fills = []; /* filled from other */
     const conflicts = []; /* both non-empty, differ */
     const same = []; /* both same value */
     for(const f of accounts._mergableFields){
       const kv = keep[f], ov = other[f];
-      if(isEmpty(kv) && !isEmpty(ov)) fills.push({field: f, value: ov});
-      else if(!isEmpty(kv) && !isEmpty(ov) && String(kv) !== String(ov)) conflicts.push({field: f, keep: kv, other: ov});
-      else if(!isEmpty(kv) && !isEmpty(ov)) same.push({field: f, value: kv});
+      if(emptyFor(f, kv) && !emptyFor(f, ov)) fills.push({field: f, value: ov});
+      else if(!emptyFor(f, kv) && !emptyFor(f, ov) && String(kv) !== String(ov)) conflicts.push({field: f, keep: kv, other: ov});
+      else if(!emptyFor(f, kv) && !emptyFor(f, ov)) same.push({field: f, value: kv});
     }
 
     /* Related-data counts to move over (all get their account_id set to keepId). */
@@ -6347,6 +6357,14 @@ const forecasts = {
       const label = m.toLocaleString(undefined,{month:'long', year:'numeric'});
       out.push(`<option value="${iso}" ${selected===iso?'selected':''}>${label}</option>`);
     }
+    /* Keep a forecast's own month selectable when it falls outside the
+       window above — otherwise the picker silently defaulted to the first
+       month listed and saving moved the forecast to a different month. */
+    if(selected && !out.some(o => o.includes(`value="${selected}"`))){
+      const [sy, sm] = String(selected).split('-').map(Number);
+      const sLabel = (sy && sm) ? new Date(sy, sm - 1, 1).toLocaleString(undefined,{month:'long', year:'numeric'}) : String(selected);
+      out.unshift(`<option value="${esc(selected)}" selected>${esc(sLabel)}</option>`);
+    }
     return out.join('');
   },
   async openNew(){ forecasts.open(null) },
@@ -6617,6 +6635,10 @@ const forecasts = {
       notes: get('f-notes'),
       updated_at: new Date().toISOString()
     };
+    /* Editing keeps the forecast with its original rep — only a NEW
+       forecast is stamped with the signed-in user's rep ID. (An admin
+       saving a rep's forecast used to move it to the admin.) */
+    if(!isNew) delete payload.rep_id;
     let q;
     if(isNew){
       payload.created_by = (await sb.auth.getUser()).data.user.id;
@@ -8461,8 +8483,7 @@ const absoluteTimeout = {
         clearInterval(absoluteTimeout._interval); absoluteTimeout._interval = null;
         localStorage.removeItem(absoluteTimeout.KEY);
         const days = cache.me?.role === 'admin' ? '30 days' : '24 hours';
-        alert(`Your session has reached the ${days} maximum. Signing you out for security.`);
-        auth.logout();
+        auth.logoutWithNotice(`Your session reached the ${days} maximum, so you were signed out for security.`);
       }
     }, 60_000);
   },
@@ -8510,8 +8531,9 @@ const idleLogout = {
     ui.toast('Signing you out in 2 minutes due to inactivity. Tap anywhere to stay signed in.');
   },
   _sign_out(){
-    alert('You have been signed out due to inactivity.');
-    auth.logout();
+    /* Sign out FIRST, then explain on the sign-in screen. The old alert()
+       kept the signed-in screen open until someone clicked OK. */
+    auth.logoutWithNotice('You were signed out due to inactivity.');
   }
 };
 
@@ -8915,6 +8937,15 @@ async function boot(){
     if(!session){
       document.getElementById('auth').classList.remove('hide');
       document.getElementById('app').classList.add('hide');
+      /* Say why the last session ended (idle / max-length sign-out). */
+      try {
+        const notice = sessionStorage.getItem('reflectco.signout_notice');
+        if(notice){
+          sessionStorage.removeItem('reflectco.signout_notice');
+          const ne = document.getElementById('auth-err');
+          if(ne){ ne.textContent = notice; ne.classList.remove('hide'); }
+        }
+      } catch(_){}
       return;
     }
   /* If the session token was issued after the stale localStorage timestamp
