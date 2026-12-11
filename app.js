@@ -900,7 +900,7 @@ const accounts = {
     const statusEl = document.getElementById('f-scrape-status');
     const url = accounts._normalizeWebsite(webEl?.value || '');
     if(!url){
-      if(statusEl){ statusEl.textContent = 'Enter a website first.'; statusEl.style.color = '#e57373'; }
+      if(statusEl){ statusEl.textContent = 'Enter a website first.'; statusEl.style.color = '#b91c1c'; }
       return;
     }
     webEl.value = url; // normalize what the rep typed before the request
@@ -946,14 +946,14 @@ const accounts = {
         if(filled.length){
           const warns = (data.warnings || []).join(' ');
           statusEl.textContent = `Filled: ${filled.join(', ')}.${warns ? ' ' + warns : ''}`;
-          statusEl.style.color = '#4caf50';
+          statusEl.style.color = '#15803d';
         } else {
           statusEl.textContent = (data.warnings || []).join(' ') || 'Nothing new to fill — all fields already have values.';
-          statusEl.style.color = '#e57373';
+          statusEl.style.color = '#b91c1c';
         }
       }
     } catch (e) {
-      if(statusEl){ statusEl.textContent = 'Lookup failed: ' + (e?.message || e); statusEl.style.color = '#e57373'; }
+      if(statusEl){ statusEl.textContent = 'Lookup failed: ' + (e?.message || e); statusEl.style.color = '#b91c1c'; }
     }
   },
 
@@ -1165,7 +1165,7 @@ const accounts = {
     el.textContent = text;
     el.dataset.kind = kind || '';
     /* Styling via inline style since the modal CSS doesn't own this. */
-    const colors = { pending: 'var(--muted)', ok: '#4caf50', err: '#e57373' };
+    const colors = { pending: 'var(--muted)', ok: '#15803d', err: '#b91c1c' };
     el.style.color = colors[kind] || 'var(--muted)';
     /* Fade a successful save line after a few seconds — don't clobber
        errors or pending states. */
@@ -2652,8 +2652,8 @@ const accounts = {
         ? (r.fill
             ? `<span class="badge ok" title="${esc(r.fill.account_number || '')}">duplicate — will add ${esc(Object.keys(r.fill.fields).map(k => accounts._FILL_LABELS[k] || k).join(', '))}</span>`
             : r.ambiguous
-              ? '<span class="badge" style="background:rgba(250,200,80,0.2);color:#c48a10">duplicate — matches several accounts, skip</span>'
-              : '<span class="badge" style="background:rgba(250,200,80,0.2);color:#c48a10">duplicate — skip</span>')
+              ? '<span class="badge" style="background:rgba(250,200,80,0.2);color:#7a5200">duplicate — matches several accounts, skip</span>'
+              : '<span class="badge" style="background:rgba(250,200,80,0.2);color:#7a5200">duplicate — skip</span>')
         : r.errors.length
           ? `<span class="badge err">${esc(r.errors[0])}</span>`
           : '<span class="badge ok">will import</span>';
@@ -2672,7 +2672,7 @@ const accounts = {
       <h3>Step 3: preview</h3>
       <div class="row" style="gap:12px;margin:0 0 10px">
         <span class="badge ok">${okCount} will import</span>
-        <span class="badge" style="background:rgba(250,200,80,0.2);color:#c48a10">${dupCount - updCount} duplicate${(dupCount - updCount)===1?'':'s'} — skip</span>
+        <span class="badge" style="background:rgba(250,200,80,0.2);color:#7a5200">${dupCount - updCount} duplicate${(dupCount - updCount)===1?'':'s'} — skip</span>
         ${updCount ? `<span class="badge ok">${updCount} existing will be updated</span>` : ''}
         ${errCount ? `<span class="badge err">${errCount} error${errCount===1?'':'s'} — skip</span>` : ''}
       </div>
@@ -3539,7 +3539,7 @@ const orders = {
     if(sig){
       const when = orders._draft.payment.signed_at ? new Date(orders._draft.payment.signed_at).toLocaleString() : '';
       wrap.innerHTML = `
-        <div style="background:white;border-radius:6px;padding:4px;margin-bottom:4px">
+        <div style="background:white;border:1px solid var(--line);border-radius:6px;padding:4px;margin-bottom:4px">
           <img src="${sig}" style="display:block;width:100%;max-height:50px;object-fit:contain"/>
         </div>
         <div class="muted" style="font-size:11px;margin-bottom:4px">Signed ${esc(when)}</div>
@@ -4675,7 +4675,7 @@ const sigpad = {
         <p class="muted" style="font-size:13px;margin:0 0 12px">
           By signing below, <b>${customer}</b> authorizes ${esc(co.name||'The Reflect Co')} to charge ${method} ending in ${last4} for <b>${amount}</b> on ${new Date().toLocaleDateString()}. All sales final.
         </p>
-        <div style="background:white;border-radius:8px;padding:6px">
+        <div style="background:white;border:1px solid var(--line-strong);border-radius:8px;padding:6px">
           <canvas id="sig-canvas" width="900" height="240" style="display:block;width:100%;height:200px;touch-action:none;background:white;border-radius:4px;cursor:crosshair"></canvas>
           <div class="muted" style="font-size:11px;text-align:center;padding:4px 0;color:#666">Sign above with your finger or trackpad</div>
         </div>
@@ -4766,7 +4766,7 @@ const invoice = {
       ${safeSignature(o.payment?.signature) ? `
         <div style="margin-top:10px">
           <div class="muted" style="font-size:11px;margin-bottom:4px">Authorization signature</div>
-          <div style="background:white;border-radius:6px;padding:4px;max-width:320px">
+          <div style="background:white;border:1px solid var(--line);border-radius:6px;padding:4px;max-width:320px">
             <img src="${safeSignature(o.payment.signature)}" style="display:block;width:100%;max-height:80px;object-fit:contain"/>
           </div>
           <div class="muted" style="font-size:11px;margin-top:2px">Signed ${o.payment.signed_at ? new Date(o.payment.signed_at).toLocaleString() : ''}</div>
@@ -5464,7 +5464,7 @@ const reports = {
         <td>${b.orders}</td>
         <td class="nowrap">${fmt$(b.revenue)}</td>
         <td style="min-width:140px;width:100%">
-          <div style="position:relative;background:#0c1117;border:1px solid var(--line);border-radius:4px;height:18px">
+          <div style="position:relative;background:var(--panel-2);border:1px solid var(--line);border-radius:4px;height:18px">
             <div style="position:absolute;left:0;top:0;height:100%;background:linear-gradient(90deg,var(--brand-2),var(--brand));width:${pct.toFixed(1)}%;border-radius:4px"></div>
           </div>
         </td>
@@ -7659,7 +7659,7 @@ const adminPanel = {
 
     /* types */
     document.getElementById('type-list').innerHTML =
-      cache.accountTypeList().map(t=>`<span class="badge info" style="padding:6px 10px">${esc(t)} <a href="#" onclick="adminPanel.removeType('${esc(t)}');return false" style="margin-left:6px;color:#fecaca">✕</a></span>`).join('');
+      cache.accountTypeList().map(t=>`<span class="badge info" style="padding:6px 10px">${esc(t)} <a href="#" onclick="adminPanel.removeType('${esc(t)}');return false" style="margin-left:6px;color:#971c1c">✕</a></span>`).join('');
     /* settings */
     document.getElementById('set-ship').value = ref.shipDefault();
     /* Shown and entered as a percentage; see _parseTaxPct. The field and
@@ -8490,7 +8490,7 @@ const security = {
         <label>Authenticator code <span class="muted" style="font-size:11px">(6 digits from your app)</span></label>
         <input id="pw-totp" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="000000"/>
       </div>` : `
-      <div class="alert" style="font-size:12px;margin-bottom:10px;background:#0c1f2a;border-color:#1e587a;color:#90d3f1">
+      <div class="alert" style="font-size:12px;margin-bottom:10px;background:#e5f0fa;border-color:#a8cdec;color:#0c4a7a">
         💡 You don't have an authenticator app set up. We'll email a one-time code to ${esc(cache.me.email)} instead. (Set up an authenticator from the Security panel for faster sign-ins.)
       </div>
       <div style="margin-bottom:10px">
@@ -8522,7 +8522,7 @@ const security = {
     statusEl.textContent = 'Sending…';
     const r = await sb.auth.reauthenticate();
     if(r.error){
-      statusEl.innerHTML = '<span style="color:#fecaca">⚠ ' + esc(r.error.message) + '</span>';
+      statusEl.innerHTML = '<span style="color:#971c1c">⚠ ' + esc(r.error.message) + '</span>';
       return;
     }
     statusEl.innerHTML = '✓ Code sent to <b>' + esc(cache.me.email) + '</b>. Check inbox (and spam). Code expires in ~10 min.';
