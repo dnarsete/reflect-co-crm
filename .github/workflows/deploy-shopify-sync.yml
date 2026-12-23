@@ -1,0 +1,41 @@
+name: Deploy shopify-sync to Supabase
+
+# Deploys the shopify-sync Edge Function to the CRM's Supabase project
+# whenever it changes on main, or on demand from the Actions tab.
+# Needs the repository secret SUPABASE_ACCESS_TOKEN (a Supabase personal
+# access token, created at supabase.com/dashboard/account/tokens).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'supabase/functions/shopify-sync/**'
+      - '.github/workflows/deploy-shopify-sync.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-shopify-sync
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy function
+    runs-on: ubuntu-latest
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      PROJECT_REF: clzpkjssxvmgvgloxehk
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Check the access token is set
+        run: |
+          if [ -z "$SUPABASE_ACCESS_TOKEN" ]; then
+            echo "::error::Repository secret SUPABASE_ACCESS_TOKEN is not set. Add it under Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+      - name: Set up Supabase CLI
+        uses: supabase/setup-cli@v1
+        with:
+          version: latest
+      - name: Deploy shopify-sync
+        run: supabase functions deploy shopify-sync --project-ref "$PROJECT_REF"
