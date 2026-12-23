@@ -7149,7 +7149,14 @@ const shopify = {
     try{
       const r = await shopify.call('pull_products');
       await ref.loadAll();
-      shopify.showResult('ok', `Synced ${r.upserted} products from Shopify. (${r.products_found} products / ${r.variants_found} variants found, ${r.skipped_no_sku} skipped for missing SKU.)`);
+      const failed = Number(r.failed || 0);
+      const summary = `Synced ${r.upserted} products from Shopify. (${r.products_found} products / ${r.variants_found} variants found, ${r.skipped_no_sku} skipped for missing SKU.)`;
+      if(failed){
+        const samples = (r.failed_samples || []).map(f => `  ${f.sku}: ${f.message}`).join('\n');
+        shopify.showResult('err', `${summary}\n${failed} product${failed===1?'':'s'} could NOT be saved and keep their old price/stock:\n${samples}`);
+      } else {
+        shopify.showResult('ok', summary);
+      }
     }catch(e){
       shopify.showResult('err', 'Sync failed:\n' + (e?.message || String(e)));
       console.error(e);
@@ -8732,7 +8739,7 @@ const productsAdmin = {
         </tr>`;
       }).join('')}
     </table>
-    <p class="muted" style="font-size:12px;margin-top:8px">💡 Click the <b>SKU</b> or the <b>Edit</b> button for the full popup. Quick tweaks: click any Price ${shopLive?'':'/ Stock '}cell and type, then Enter.${shopLive?' <br>📦 Stock is read-only here — Shopify is the source of truth. Change stock in Shopify admin and the webhook updates this table.':''}</p>`;
+    <p class="muted" style="font-size:12px;margin-top:8px">💡 Click the <b>SKU</b> or the <b>Edit</b> button for the full popup. Quick tweaks: click any Price ${shopLive?'':'/ Stock '}cell and type, then Enter.${shopLive?' <br>📦 Stock is read-only here — Shopify is the source of truth. Change stock in Shopify admin and the webhook updates this table. <br>💲 Price can be corrected here to match Shopify; the next Shopify sync or product update will overwrite it with the Shopify price.':''}</p>`;
     /* Render the trash panel too */
     await productsAdmin.renderTrash();
   },
@@ -8842,14 +8849,10 @@ const productsAdmin = {
   async setField(sku, field, rawValue, inputEl){
     let value = rawValue;
     if(field === 'price'){
-      /* When Shopify is the source of truth, block local price edits — they
-         get silently reverted on next pull_products. Force the admin to
-         change the price in Shopify instead. */
-      if(typeof shopify !== 'undefined' && shopify.mode && shopify.mode() === 'live'){
-        ui.toast('Price is managed in Shopify when integration is live. Update it there and re-sync.');
-        productsAdmin.render();
-        return;
-      }
+      /* Admins can always correct a price here, including when Shopify is
+         live — e.g. to match what Shopify shows when a sync did not carry
+         it over. The next pull_products / products/update webhook will
+         overwrite it with Shopify's price. */
       value = Number(rawValue);
       if(!isFinite(value) || value < 0){ ui.toast('Price must be ≥ 0.'); productsAdmin.render(); return; }
     } else if(field === 'stock'){
@@ -8880,7 +8883,8 @@ const productsAdmin = {
       inputEl.style.background = 'rgba(80,200,120,0.20)';
       setTimeout(()=>inputEl.style.background = orig||'', 900);
     }
-    ui.toast(`${field==='price'?'Price':field==='stock'?'Stock':'Active'} updated for ${sku}`);
+    const shopLivePrice = field === 'price' && typeof shopify !== 'undefined' && shopify.mode && shopify.mode() === 'live';
+    ui.toast(`${field==='price'?'Price':field==='stock'?'Stock':'Active'} updated for ${sku}${shopLivePrice?' — the next Shopify sync will overwrite it with Shopify\u2019s price':''}`);
     /* Refresh cache so the order picker sees new values */
     cache.products = cache.products.map(p => p.sku === sku ? { ...p, [field]: value } : p);
     await ref.loadAll();

@@ -360,6 +360,7 @@ async function pullProducts(db: any) {
   }
 
   let upserted = 0, skippedNoSku = 0;
+  const upsertErrors: { sku: string; message: string }[] = [];
   const pulledSkus: string[] = [];
   const nowIso = new Date().toISOString();
   for (const v of variants) {
@@ -377,6 +378,18 @@ async function pullProducts(db: any) {
       synced_at: nowIso,
     }, { onConflict: "sku" });
     if (!error) { upserted++; pulledSkus.push(v.sku); }
+    else upsertErrors.push({ sku: v.sku, message: String(error.message || error) });
+  }
+  /* A failed upsert used to be dropped silently, leaving the CRM price/stock
+     stale while the sync still reported success. Log it so it is visible. */
+  if (upsertErrors.length) {
+    try {
+      await db.from("shopify_sync_log").insert({
+        action: "pull_products:upsert_errors",
+        status: "error",
+        detail: { count: upsertErrors.length, errors: upsertErrors.slice(0, 20) },
+      });
+    } catch (_) { /* logging must never break */ }
   }
 
   /* Detect products that were deleted in Shopify: any DB row with a
@@ -412,6 +425,8 @@ async function pullProducts(db: any) {
     products_found: products.length,
     variants_found: variants.length,
     upserted,
+    failed: upsertErrors.length,
+    failed_samples: upsertErrors.slice(0, 5),
     deactivated,
     skipped_no_sku: skippedNoSku,
     sku_collisions: collisions.length,
