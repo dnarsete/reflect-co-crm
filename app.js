@@ -7150,13 +7150,13 @@ const shopify = {
       const r = await shopify.call('pull_products');
       await ref.loadAll();
       const failed = Number(r.failed || 0);
-      const summary = `Synced ${r.upserted} products from Shopify. (${r.products_found} products / ${r.variants_found} variants found, ${r.skipped_no_sku} skipped for missing SKU.)`;
-      if(failed){
-        const samples = (r.failed_samples || []).map(f => `  ${f.sku}: ${f.message}`).join('\n');
-        shopify.showResult('err', `${summary}\n${failed} product${failed===1?'':'s'} could NOT be saved and keep their old price/stock:\n${samples}`);
-      } else {
-        shopify.showResult('ok', summary);
-      }
+      const changes = r.price_changes || [];
+      const unmatched = r.unmatched_crm_skus || [];
+      const lines = [`Synced ${r.upserted} products from Shopify. (${r.products_found} products / ${r.variants_found} variants found, ${r.skipped_no_sku} skipped for missing SKU.)`];
+      if(changes.length) lines.push(`Prices updated from Shopify:\n` + changes.map(c => `  ${c.sku}: $${c.from} → $${c.to}`).join('\n'));
+      if(failed) lines.push(`${failed} product${failed===1?'':'s'} could NOT be saved and keep their old price/stock:\n` + (r.failed_samples || []).map(f => `  ${f.sku}: ${f.message}`).join('\n'));
+      if(unmatched.length) lines.push(`${unmatched.length} CRM product${unmatched.length===1?'':'s'} had no matching Shopify variant (SKU not found in Shopify) and were NOT updated:\n` + unmatched.map(s => `  ${s}`).join('\n'));
+      shopify.showResult(failed ? 'err' : (unmatched.length ? 'warn' : 'ok'), lines.join('\n\n'));
     }catch(e){
       shopify.showResult('err', 'Sync failed:\n' + (e?.message || String(e)));
       console.error(e);

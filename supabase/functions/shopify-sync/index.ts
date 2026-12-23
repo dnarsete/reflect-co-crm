@@ -362,12 +362,36 @@ async function pullProducts(db: any) {
   let upserted = 0, skippedNoSku = 0;
   const upsertErrors: { sku: string; message: string }[] = [];
   const pulledSkus: string[] = [];
+  const priceChanges: { sku: string; from: number; to: number }[] = [];
   const nowIso = new Date().toISOString();
+
+  /* Match each Shopify variant to an EXISTING CRM row before upserting.
+     The upsert key is the exact SKU text, so a Shopify SKU that differs
+     from the CRM's only by case or stray spaces used to create a second
+     row and leave the original CRM row (and its old price) untouched.
+     Order of preference: the variant id the row is already linked to,
+     then the SKU ignoring case and surrounding spaces, else a new row. */
+  const normSku = (s: string) => String(s || "").trim().toUpperCase();
+  const existingBySku = new Map<string, any>();
+  const existingByVariant = new Map<string, any>();
+  try {
+    const { data: existingRows } = await db.from("products")
+      .select("sku, price, shopify_variant_id").limit(10000);
+    for (const r of (existingRows || [])) {
+      existingBySku.set(normSku(r.sku), r);
+      if (r.shopify_variant_id) existingByVariant.set(String(r.shopify_variant_id), r);
+    }
+  } catch (_) { /* non-fatal: fall back to exact-SKU upserts */ }
+  const matchedExisting = new Set<string>();
+
   for (const v of variants) {
     if (!v.sku) { skippedNoSku++; continue; }
     const stock = v.shopify_inventory_item_id ? (invByItem[v.shopify_inventory_item_id] ?? 0) : 0;
+    const existing = existingByVariant.get(v.shopify_variant_id) || existingBySku.get(normSku(v.sku));
+    const targetSku = existing ? existing.sku : v.sku;
+    if (existing) matchedExisting.add(existing.sku);
     const { error } = await db.from("products").upsert({
-      sku: v.sku,
+      sku: targetSku,
       name: v.name,
       price: v.price,
       stock,
@@ -377,8 +401,19 @@ async function pullProducts(db: any) {
       shopify_inventory_item_id: v.shopify_inventory_item_id,
       synced_at: nowIso,
     }, { onConflict: "sku" });
-    if (!error) { upserted++; pulledSkus.push(v.sku); }
-    else upsertErrors.push({ sku: v.sku, message: String(error.message || error) });
+    if (!error) {
+      upserted++; pulledSkus.push(targetSku);
+      if (existing && Number(existing.price) !== v.price) {
+        priceChanges.push({ sku: targetSku, from: Number(existing.price), to: v.price });
+      }
+    } else upsertErrors.push({ sku: targetSku, message: String(error.message || error) });
+  }
+
+  /* CRM products no Shopify variant matched. These are never updated by a
+     sync, so their price stays whatever was typed into the CRM. */
+  const unmatchedCrm: string[] = [];
+  for (const r of existingBySku.values()) {
+    if (!matchedExisting.has(r.sku)) unmatchedCrm.push(r.sku);
   }
   /* A failed upsert used to be dropped silently, leaving the CRM price/stock
      stale while the sync still reported success. Log it so it is visible. */
@@ -427,6 +462,8 @@ async function pullProducts(db: any) {
     upserted,
     failed: upsertErrors.length,
     failed_samples: upsertErrors.slice(0, 5),
+    price_changes: priceChanges.slice(0, 50),
+    unmatched_crm_skus: unmatchedCrm.slice(0, 50),
     deactivated,
     skipped_no_sku: skippedNoSku,
     sku_collisions: collisions.length,
