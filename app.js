@@ -7154,6 +7154,13 @@ const shopify = {
       const unmatched = r.unmatched_crm_skus || [];
       const lines = [`Synced ${r.upserted} products from Shopify. (${r.products_found} products / ${r.variants_found} variants found, ${r.skipped_no_sku} skipped for missing SKU.)`];
       if(changes.length) lines.push(`Prices updated from Shopify:\n` + changes.map(c => `  ${c.sku}: $${c.from} → $${c.to}`).join('\n'));
+      /* SKU changes this sync carried over from Shopify, and anything it had to skip. */
+      const renamed = r.sku_renamed || [];
+      const replaced = r.sku_replaced || [];
+      const noSku = r.skipped_no_sku_names || [];
+      if(renamed.length) lines.push(`SKUs updated to match Shopify:\n` + renamed.map(x => `  ${x.from} → ${x.to}  (${x.name})`).join('\n'));
+      if(replaced.length) lines.push(`SKUs replaced — the old product was switched off and kept for order history:\n` + replaced.map(x => `  ${x.from} → ${x.to}  (${x.name})`).join('\n'));
+      if(noSku.length) lines.push(`Skipped because they have no SKU in Shopify:\n` + noSku.map(n => `  ${n}`).join('\n'));
       if(failed) lines.push(`${failed} product${failed===1?'':'s'} could NOT be saved and keep their old price/stock:\n` + (r.failed_samples || []).map(f => `  ${f.sku}: ${f.message}`).join('\n'));
       if(unmatched.length) lines.push(`${unmatched.length} CRM product${unmatched.length===1?'':'s'} had no matching Shopify variant (SKU not found in Shopify) and were NOT updated:\n` + unmatched.map(s => `  ${s}`).join('\n'));
       shopify.showResult(failed ? 'err' : (unmatched.length ? 'warn' : 'ok'), lines.join('\n\n'));
