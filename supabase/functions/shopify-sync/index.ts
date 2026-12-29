@@ -363,33 +363,108 @@ async function pullProducts(db: any) {
   const upsertErrors: { sku: string; message: string }[] = [];
   const pulledSkus: string[] = [];
   const priceChanges: { sku: string; from: number; to: number }[] = [];
+  const skippedNoSkuNames: string[] = [];
+  /* SKU changes made in Shopify and carried into the CRM by this sync. */
+  const skuRenamed: { from: string; to: string; name: string }[] = [];
+  const skuReplaced: { from: string; to: string; name: string; reason: string }[] = [];
   const nowIso = new Date().toISOString();
 
-  /* Match each Shopify variant to an EXISTING CRM row before upserting.
-     The upsert key is the exact SKU text, so a Shopify SKU that differs
-     from the CRM's only by case or stray spaces used to create a second
-     row and leave the original CRM row (and its old price) untouched.
-     Order of preference: the variant id the row is already linked to,
-     then the SKU ignoring case and surrounding spaces, else a new row. */
+  /* Match each Shopify variant to an EXISTING CRM row before upserting:
+     first by the Shopify variant id the row is already linked to, then by
+     SKU (ignoring case and surrounding spaces), else it is a new row.
+
+     Shopify is the source of truth for the SKU. When a linked variant's SKU
+     was changed in Shopify, the CRM row's SKU is changed to match, so the
+     product keeps one row and one history. (The CRM used to keep its old
+     SKU forever, and its own edit screen cannot change a SKU.) */
   const normSku = (s: string) => String(s || "").trim().toUpperCase();
-  const existingBySku = new Map<string, any>();
+  const existingBySku = new Map<string, any>();      /* exact SKU text -> row */
+  const existingByNorm = new Map<string, any>();     /* normalized SKU -> row */
   const existingByVariant = new Map<string, any>();
+  const allExisting: any[] = [];
   try {
     const { data: existingRows } = await db.from("products")
       .select("sku, price, shopify_variant_id").limit(10000);
     for (const r of (existingRows || [])) {
-      existingBySku.set(normSku(r.sku), r);
+      allExisting.push(r);
+      existingBySku.set(r.sku, r);
+      existingByNorm.set(normSku(r.sku), r);
       if (r.shopify_variant_id) existingByVariant.set(String(r.shopify_variant_id), r);
     }
   } catch (_) { /* non-fatal: fall back to exact-SKU upserts */ }
-  const matchedExisting = new Set<string>();
+  const matchedExisting = new Set<any>();
+
+  /* Take a CRM row out of service without deleting it: past orders still
+     reference its SKU. Unlinking it stops later syncs matching it again. */
+  const retireRow = async (row: any) => {
+    await db.from("products")
+      .update({ active: false, shopify_variant_id: null, synced_at: nowIso })
+      .eq("sku", row.sku);
+    if (row.shopify_variant_id) existingByVariant.delete(String(row.shopify_variant_id));
+    row.shopify_variant_id = null;
+  };
+
+  /* Change a CRM row's SKU to the text Shopify now has. Returns "" on
+     success, otherwise the reason it could not be changed. */
+  const renameRow = async (row: any, newSku: string) => {
+    const oldSku = row.sku;
+    const ren = await db.from("products").update({ sku: newSku }).eq("sku", oldSku).select("sku");
+    if (ren.error || !ren.data || !ren.data.length) return ren.error ? String(ren.error.message || ren.error) : "no row was updated";
+    existingBySku.delete(oldSku);
+    existingByNorm.delete(normSku(oldSku));
+    row.sku = newSku;
+    existingBySku.set(newSku, row);
+    existingByNorm.set(normSku(newSku), row);
+    return "";
+  };
 
   for (const v of variants) {
-    if (!v.sku) { skippedNoSku++; continue; }
+    if (!v.sku) { skippedNoSku++; skippedNoSkuNames.push(v.name); continue; }
     const stock = v.shopify_inventory_item_id ? (invByItem[v.shopify_inventory_item_id] ?? 0) : 0;
-    const existing = existingByVariant.get(v.shopify_variant_id) || existingBySku.get(normSku(v.sku));
-    const targetSku = existing ? existing.sku : v.sku;
-    if (existing) matchedExisting.add(existing.sku);
+    const linked = existingByVariant.get(v.shopify_variant_id) || null;
+    const holder = existingBySku.get(v.sku) || null;          /* row that already has this exact SKU */
+    let existing = linked || holder || existingByNorm.get(normSku(v.sku)) || null;
+    let targetSku = v.sku;
+
+    if (existing && existing.sku !== v.sku) {
+      /* The CRM row's SKU is not what Shopify has now. */
+      const oldSku = existing.sku;
+      if (holder && holder !== existing) {
+        /* Another CRM row already uses the new SKU: it takes over, and the
+           old row is retired. */
+        await retireRow(existing);
+        skuReplaced.push({ from: oldSku, to: v.sku, name: v.name, reason: "the new SKU already existed in the CRM" });
+        matchedExisting.add(existing);
+        existing = holder;
+      } else {
+        const why = await renameRow(existing, v.sku);
+        if (!why) {
+          skuRenamed.push({ from: oldSku, to: v.sku, name: v.name });
+        } else if (normSku(oldSku) === normSku(v.sku)) {
+          /* Only case or spacing differs and the rename was refused: keep
+             writing to the existing row rather than create a near-duplicate. */
+          targetSku = oldSku;
+        } else {
+          /* The rename was refused (for example the old SKU is referenced
+             elsewhere): retire the old row and create one under the new SKU. */
+          await retireRow(existing);
+          skuReplaced.push({ from: oldSku, to: v.sku, name: v.name, reason: why });
+          matchedExisting.add(existing);
+          existing = null;
+        }
+      }
+    }
+    if (existing) matchedExisting.add(existing);
+    if (existing) {
+      /* Keep the in-memory link current so a later variant in this same
+         pull (e.g. two products that swapped SKUs) matches the right row. */
+      if (existing.shopify_variant_id && String(existing.shopify_variant_id) !== v.shopify_variant_id) {
+        existingByVariant.delete(String(existing.shopify_variant_id));
+      }
+      existing.shopify_variant_id = v.shopify_variant_id;
+      existingByVariant.set(v.shopify_variant_id, existing);
+    }
+
     const { error } = await db.from("products").upsert({
       sku: targetSku,
       name: v.name,
@@ -412,8 +487,8 @@ async function pullProducts(db: any) {
   /* CRM products no Shopify variant matched. These are never updated by a
      sync, so their price stays whatever was typed into the CRM. */
   const unmatchedCrm: string[] = [];
-  for (const r of existingBySku.values()) {
-    if (!matchedExisting.has(r.sku)) unmatchedCrm.push(r.sku);
+  for (const r of allExisting) {
+    if (!matchedExisting.has(r)) unmatchedCrm.push(r.sku);
   }
   /* A failed upsert used to be dropped silently, leaving the CRM price/stock
      stale while the sync still reported success. Log it so it is visible. */
@@ -423,6 +498,16 @@ async function pullProducts(db: any) {
         action: "pull_products:upsert_errors",
         status: "error",
         detail: { count: upsertErrors.length, errors: upsertErrors.slice(0, 20) },
+      });
+    } catch (_) { /* logging must never break */ }
+  }
+  /* Keep a record of every SKU this sync changed to match Shopify. */
+  if (skuRenamed.length || skuReplaced.length) {
+    try {
+      await db.from("shopify_sync_log").insert({
+        action: "pull_products:sku_changes",
+        status: "success",
+        detail: { renamed: skuRenamed.slice(0, 50), replaced: skuReplaced.slice(0, 50) },
       });
     } catch (_) { /* logging must never break */ }
   }
@@ -463,9 +548,12 @@ async function pullProducts(db: any) {
     failed: upsertErrors.length,
     failed_samples: upsertErrors.slice(0, 5),
     price_changes: priceChanges.slice(0, 50),
+    sku_renamed: skuRenamed.slice(0, 50),
+    sku_replaced: skuReplaced.slice(0, 50),
     unmatched_crm_skus: unmatchedCrm.slice(0, 50),
     deactivated,
     skipped_no_sku: skippedNoSku,
+    skipped_no_sku_names: skippedNoSkuNames.slice(0, 20),
     sku_collisions: collisions.length,
     hit_cap,
     synced_at: nowIso,
